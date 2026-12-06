@@ -3,10 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Elwark.CorrelationId.DependencyInjection;
 
-internal sealed class CorrelationIdBuilder : ICorrelationIdBuilder
+internal sealed class CorrelationIdBuilder(IServiceCollection services) : ICorrelationIdBuilder
 {
-    public CorrelationIdBuilder(IServiceCollection services) =>
-        Services = services;
-
-    public IServiceCollection Services { get; }
+    public IServiceCollection Services { get; } = services;
 }

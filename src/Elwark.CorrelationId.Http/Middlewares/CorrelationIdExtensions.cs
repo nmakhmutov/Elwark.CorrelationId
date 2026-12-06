@@ -13,7 +13,7 @@ public static class CorrelationIdExtensions
     /// <returns></returns>
     public static IApplicationBuilder UseCorrelationId(this IApplicationBuilder app)
     {
-        ArgumentNullException.ThrowIfNull(app, nameof(app));
+        ArgumentNullException.ThrowIfNull(app);
 
         return app.UseMiddleware<CorrelationIdMiddleware>();
     }

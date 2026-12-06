@@ -2,20 +2,15 @@ using Elwark.CorrelationId.Abstractions;
 
 namespace Elwark.CorrelationId.Http;
 
-internal sealed class CorrelationIdHandler : DelegatingHandler
+internal sealed class CorrelationIdHandler(ICorrelationContextAccessor accessor) : DelegatingHandler
 {
-    private readonly ICorrelationContextAccessor _accessor;
-
-    public CorrelationIdHandler(ICorrelationContextAccessor accessor) =>
-        _accessor = accessor;
-
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
-        if (_accessor.CorrelationContext is null)
+        if (accessor.CorrelationContext is not { } context)
             return base.SendAsync(request, ct);
 
-        if (!request.Headers.Contains(_accessor.CorrelationContext.Header))
-            request.Headers.Add(_accessor.CorrelationContext.Header, _accessor.CorrelationContext.CorrelationId);
+        if (!request.Headers.Contains(context.Header))
+            request.Headers.Add(context.Header, context.CorrelationId);
 
         return base.SendAsync(request, ct);
     }

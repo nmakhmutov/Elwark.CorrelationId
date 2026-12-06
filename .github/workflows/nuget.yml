@@ -1,23 +1,29 @@
-name: NuGet Generation
+name: NuGet
 
 on:
+  pull_request:
   push:
-    branches:
-      - master
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    name: Update NuGet
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v7.0.1
 
-      - name: Checkout repository
-        uses: actions/checkout@master
+      - name: Validate version
+        run: |
+          python3 -c 'import pathlib, re, sys; sys.exit(0 if re.fullmatch(rb"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\n?", pathlib.Path("VERSION").read_bytes()) else 1)'
 
       - name: Setup dotnet
-        uses: actions/setup-dotnet@v3
+        uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: '11.0.x'
 
       - name: Build projects
         run: dotnet build -c Release
@@ -26,11 +32,136 @@ jobs:
         run: dotnet test -c Release --no-restore --no-build --verbosity normal
 
       - name: Pack
+        run: dotnet pack -c Release --no-build -o ./out
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: correlationid-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Check VERSION change
+        id: version
+        env:
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$BEFORE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid previous commit" >&2
+            exit 1
+          fi
+          if [[ "$BEFORE" == 0000000000000000000000000000000000000000 ]]; then
+            echo "No previous master commit; skipping automatic release"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || git fetch origin "$BEFORE"
+          if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- VERSION; then
+            echo "VERSION unchanged"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          else
+            status=$?
+            if [[ "$status" != 1 ]]; then exit "$status"; fi
+          fi
+          version=$(tr -d '\r\n' < VERSION)
+          tag="v$version"
+          set +e
+          refs=$(git ls-remote --exit-code --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          status=$?
+          set -e
+          if [[ "$status" == 0 ]]; then
+            target=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/$tag^{}" '$2 == ref { print $1 }')
+            if [[ -z "$target" ]]; then
+              target=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/$tag" '$2 == ref { print $1 }')
+            fi
+            if [[ "$target" != "$GITHUB_SHA" ]]; then
+              echo "Tag $tag already points to a different commit" >&2
+              exit 1
+            fi
+          elif [[ "$status" != 2 ]]; then
+            exit "$status"
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Setup dotnet
+        if: steps.version.outputs.changed == 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Pack
+        if: steps.version.outputs.changed == 'true'
         run: dotnet pack -c Release -o ./out
 
-      - name: Push generated package to Nuget registry
+      - name: Push packages to NuGet
+        if: steps.version.outputs.changed == 'true'
+        env:
+          NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
+        shell: bash
         run: |
-          for f in ./out/*.nupkg; 
-          do  
-            dotnet nuget push $f --api-key ${{ secrets.NUGET_TOKEN }} -s https://api.nuget.org/v3/index.json --skip-duplicate
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(./out/*.nupkg)
+          if [[ ${#packages[@]} -eq 0 ]]; then
+            echo "No .nupkg files found in ./out" >&2
+            exit 1
+          fi
+          for f in "${packages[@]}"; do
+            dotnet nuget push "$f" --api-key "$NUGET_TOKEN" -s https://api.nuget.org/v3/index.json --skip-duplicate
           done
+
+      - name: Create git tag and GitHub release
+        if: steps.version.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          set +e
+          refs=$(git ls-remote --exit-code --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          status=$?
+          set -e
+          if [[ "$status" == 2 ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$tag" "$GITHUB_SHA" -m "Elwark.CorrelationId $tag"
+            git push origin "refs/tags/$tag"
+          elif [[ "$status" == 0 ]]; then
+            target=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/$tag^{}" '$2 == ref { print $1 }')
+            if [[ -z "$target" ]]; then
+              target=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/$tag" '$2 == ref { print $1 }')
+            fi
+            if [[ "$target" != "$GITHUB_SHA" ]]; then
+              echo "Tag $tag already points to a different commit" >&2
+              exit 1
+            fi
+          else
+            exit "$status"
+          fi
+          set +e
+          error=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --silent 2>&1)
+          status=$?
+          set -e
+          if [[ "$status" == 0 ]]; then
+            echo "Release $tag already exists"
+          elif [[ "$error" == *"HTTP 404"* ]]; then
+            gh release create "$tag" --verify-tag --title "$tag" --notes "Elwark.CorrelationId $tag ($GITHUB_SHA)"
+          else
+            printf '%s\n' "$error" >&2
+            exit "$status"
+          fi

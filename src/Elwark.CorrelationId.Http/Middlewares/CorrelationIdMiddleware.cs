@@ -16,21 +16,31 @@ internal sealed class CorrelationIdMiddleware
     public CorrelationIdMiddleware(ILogger<CorrelationIdMiddleware> logger, RequestDelegate next,
         IOptions<CorrelationIdOptions> options, ICorrelationIdProvider provider)
     {
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _next = next ?? throw new ArgumentNullException(nameof(next));
-        _options = options.Value ?? throw new ArgumentNullException(nameof(options));
-        _provider = provider ?? throw new ArgumentNullException(nameof(provider));
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(next);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(provider);
+
+        _logger = logger;
+        _next = next;
+        _options = options.Value;
+        _provider = provider;
     }
 
-    public async Task Invoke(HttpContext context, ICorrelationContextFactory factory)
+    public Task Invoke(HttpContext context, ICorrelationContextFactory factory)
     {
-        var hasCorrelationId = TryGetIdFromHeader(context, out var header);
-        if (_options.EnforceHeader && !hasCorrelationId)
-        {
-            await WriteHeaderNotFoundError(context);
-            return;
-        }
+        StringValues header = default;
+        var hasCorrelationId = (_options.EnforceHeader || !_options.IgnoreRequestHeader)
+            && TryGetIdFromHeader(context, out header);
 
+        if (_options.EnforceHeader && !hasCorrelationId)
+            return WriteHeaderNotFoundError(context);
+
+        return InvokeCoreAsync(context, factory, header);
+    }
+
+    private async Task InvokeCoreAsync(HttpContext context, ICorrelationContextFactory factory, StringValues header)
+    {
         using (factory)
         {
             var correlation = factory.Create(GetOrCreateId(header), _options.RequestHeader);
@@ -40,24 +50,26 @@ internal sealed class CorrelationIdMiddleware
 
             // apply the correlation ID to the response header for client side tracking
             if (_options.IncludeInResponse)
-                context.Response.OnStarting(() =>
-                {
-                    if (!context.Response.Headers.ContainsKey(_options.ResponseHeader))
-                        context.Response.Headers.Add(_options.ResponseHeader, correlation.CorrelationId);
+                context.Response.OnStarting(
+                    static state =>
+                    {
+                        var (response, responseHeader, correlationId) = ((HttpResponse, string, string))state;
+                        if (!response.Headers.ContainsKey(responseHeader))
+                            response.Headers.Append(responseHeader, correlationId);
 
-                    return Task.CompletedTask;
-                });
+                        return Task.CompletedTask;
+                    },
+                    (context.Response, _options.ResponseHeader, correlation.CorrelationId)
+                );
 
             if (!_options.AddToLoggingScope)
             {
-                await _next(context);
+                await _next(context).ConfigureAwait(false);
                 return;
             }
 
-            var state = new Dictionary<string, object> { [_options.LoggingScopeKey] = correlation.CorrelationId };
-
-            using (_logger.BeginScope(state))
-                await _next(context);
+            using (_logger.BeginScope(new CorrelationIdLogScope(_options.LoggingScopeKey, correlation.CorrelationId)))
+                await _next(context).ConfigureAwait(false);
         }
     }
 
@@ -69,7 +81,9 @@ internal sealed class CorrelationIdMiddleware
         if (_options.IgnoreRequestHeader)
             return _provider.GenerateCorrelationId();
 
-        return header.FirstOrDefault() ?? _provider.GenerateCorrelationId();
+        return header.Count > 0 && !string.IsNullOrEmpty(header[0])
+            ? header[0]!
+            : _provider.GenerateCorrelationId();
     }
 
     private Task WriteHeaderNotFoundError(HttpContext context)

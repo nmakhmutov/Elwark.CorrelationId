@@ -49,4 +49,16 @@ public sealed class CoreComponentsTests
 
         Assert.True(Guid.TryParse(value, out _));
     }
+
+    [Fact]
+    public void CorrelationIdLogScope_ExposesSingleKeyValuePair()
+    {
+        var scope = new CorrelationIdLogScope("CorrelationId", "cid-1");
+
+        var item = Assert.Single(scope);
+        Assert.Equal(new KeyValuePair<string, object?>("CorrelationId", "cid-1"), item);
+        Assert.Equal(item, scope[0]);
+        Assert.Throws<ArgumentOutOfRangeException>(() => scope[1]);
+        Assert.Equal("CorrelationId:cid-1", scope.ToString());
+    }
 }

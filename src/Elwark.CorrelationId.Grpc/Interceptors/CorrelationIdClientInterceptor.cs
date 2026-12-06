@@ -12,125 +12,63 @@ internal sealed class CorrelationIdClientInterceptor : Interceptor
 
     public CorrelationIdClientInterceptor(ICorrelationContextAccessor accessor, IOptions<CorrelationIdOptions> options)
     {
-        _accessor = accessor ?? throw new ArgumentNullException(nameof(accessor));
-        _options = options.Value ?? throw new ArgumentNullException(nameof(options));
+        ArgumentNullException.ThrowIfNull(accessor);
+        ArgumentNullException.ThrowIfNull(options);
+
+        _accessor = accessor;
+        _options = options.Value;
     }
 
     public override TResponse BlockingUnaryCall<TRequest, TResponse>(
         TRequest request,
         ClientInterceptorContext<TRequest, TResponse> context,
-        BlockingUnaryCallContinuation<TRequest, TResponse> continuation)
-    {
-        if (_accessor.CorrelationContext is null || IsCorrelationIdExists(context.Options.Headers))
-            return base.BlockingUnaryCall(request, context, continuation);
-
-        var entry = new Metadata.Entry(_options.ResponseHeader, _accessor.CorrelationContext.CorrelationId);
-        if (context.Options.Headers is null)
-            return base.BlockingUnaryCall(
-                request,
-                new ClientInterceptorContext<TRequest, TResponse>(
-                    context.Method,
-                    context.Host,
-                    context.Options.WithHeaders([entry])
-                ),
-                continuation
-            );
-
-        context.Options.Headers.Add(entry);
-
-        return base.BlockingUnaryCall(request, context, continuation);
-    }
+        BlockingUnaryCallContinuation<TRequest, TResponse> continuation) =>
+        base.BlockingUnaryCall(request, WithCorrelationId(context), continuation);
 
     public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
         TRequest request,
         ClientInterceptorContext<TRequest, TResponse> context,
-        AsyncUnaryCallContinuation<TRequest, TResponse> continuation)
-    {
-        if (_accessor.CorrelationContext is null || IsCorrelationIdExists(context.Options.Headers))
-            return base.AsyncUnaryCall(request, context, continuation);
-
-        var entry = new Metadata.Entry(_options.ResponseHeader, _accessor.CorrelationContext.CorrelationId);
-        if (context.Options.Headers is null)
-            return base.AsyncUnaryCall(
-                request,
-                new ClientInterceptorContext<TRequest, TResponse>(
-                    context.Method,
-                    context.Host,
-                    context.Options.WithHeaders([entry])
-                ),
-                continuation
-            );
-
-        context.Options.Headers.Add(entry);
-        return base.AsyncUnaryCall(request, context, continuation);
-    }
+        AsyncUnaryCallContinuation<TRequest, TResponse> continuation) =>
+        base.AsyncUnaryCall(request, WithCorrelationId(context), continuation);
 
     public override AsyncServerStreamingCall<TResponse> AsyncServerStreamingCall<TRequest, TResponse>(
         TRequest request,
         ClientInterceptorContext<TRequest, TResponse> context,
-        AsyncServerStreamingCallContinuation<TRequest, TResponse> continuation)
-    {
-        if (_accessor.CorrelationContext is null || IsCorrelationIdExists(context.Options.Headers))
-            return base.AsyncServerStreamingCall(request, context, continuation);
-
-        var entry = new Metadata.Entry(_options.ResponseHeader, _accessor.CorrelationContext.CorrelationId);
-        if (context.Options.Headers is null)
-            return base.AsyncServerStreamingCall(
-                request,
-                new ClientInterceptorContext<TRequest, TResponse>(
-                    context.Method,
-                    context.Host,
-                    context.Options.WithHeaders([entry])
-                ),
-                continuation
-            );
-
-        context.Options.Headers.Add(entry);
-        return base.AsyncServerStreamingCall(request, context, continuation);
-    }
+        AsyncServerStreamingCallContinuation<TRequest, TResponse> continuation) =>
+        base.AsyncServerStreamingCall(request, WithCorrelationId(context), continuation);
 
     public override AsyncClientStreamingCall<TRequest, TResponse> AsyncClientStreamingCall<TRequest, TResponse>(
         ClientInterceptorContext<TRequest, TResponse> context,
-        AsyncClientStreamingCallContinuation<TRequest, TResponse> continuation)
-    {
-        if (_accessor.CorrelationContext is null || IsCorrelationIdExists(context.Options.Headers))
-            return base.AsyncClientStreamingCall(context, continuation);
-
-        var entry = new Metadata.Entry(_options.ResponseHeader, _accessor.CorrelationContext.CorrelationId);
-        if (context.Options.Headers is null)
-            return base.AsyncClientStreamingCall(
-                new ClientInterceptorContext<TRequest, TResponse>(
-                    context.Method,
-                    context.Host,
-                    context.Options.WithHeaders([entry])
-                ),
-                continuation
-            );
-
-        context.Options.Headers.Add(entry);
-        return base.AsyncClientStreamingCall(context, continuation);
-    }
+        AsyncClientStreamingCallContinuation<TRequest, TResponse> continuation) =>
+        base.AsyncClientStreamingCall(WithCorrelationId(context), continuation);
 
     public override AsyncDuplexStreamingCall<TRequest, TResponse> AsyncDuplexStreamingCall<TRequest, TResponse>(
         ClientInterceptorContext<TRequest, TResponse> context,
-        AsyncDuplexStreamingCallContinuation<TRequest, TResponse> continuation)
-    {
-        if (_accessor.CorrelationContext is null || IsCorrelationIdExists(context.Options.Headers))
-            return base.AsyncDuplexStreamingCall(context, continuation);
+        AsyncDuplexStreamingCallContinuation<TRequest, TResponse> continuation) =>
+        base.AsyncDuplexStreamingCall(WithCorrelationId(context), continuation);
 
-        var entry = new Metadata.Entry(_options.ResponseHeader, _accessor.CorrelationContext.CorrelationId);
-        if (context.Options.Headers is null)
-            return base.AsyncDuplexStreamingCall(
-                new ClientInterceptorContext<TRequest, TResponse>(
-                    context.Method,
-                    context.Host,
-                    context.Options.WithHeaders([entry])
-                ),
-                continuation
+    private ClientInterceptorContext<TRequest, TResponse> WithCorrelationId<TRequest, TResponse>(
+        ClientInterceptorContext<TRequest, TResponse> context)
+        where TRequest : class
+        where TResponse : class
+    {
+        if (_accessor.CorrelationContext is not { } correlationContext)
+            return context;
+
+        var headers = context.Options.Headers;
+        if (IsCorrelationIdExists(headers))
+            return context;
+
+        var entry = new Metadata.Entry(_options.ResponseHeader, correlationContext.CorrelationId);
+        if (headers is null)
+            return new ClientInterceptorContext<TRequest, TResponse>(
+                context.Method,
+                context.Host,
+                context.Options.WithHeaders([entry])
             );
 
-        context.Options.Headers.Add(entry);
-        return base.AsyncDuplexStreamingCall(context, continuation);
+        headers.Add(entry);
+        return context;
     }
 
     private bool IsCorrelationIdExists(Metadata? metadata)
@@ -138,9 +76,7 @@ internal sealed class CorrelationIdClientInterceptor : Interceptor
         if (metadata is null)
             return false;
 
-        var cid = metadata.FirstOrDefault(x =>
-            string.Equals(x.Key, _options.ResponseHeader, StringComparison.OrdinalIgnoreCase));
-
-        return !string.IsNullOrEmpty(cid?.Value);
+        var header = _options.ResponseHeader;
+        return metadata.Any(entry => string.Equals(entry.Key, header, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(entry.Value));
     }
 }

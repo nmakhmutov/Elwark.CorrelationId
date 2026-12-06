@@ -1,6 +1,9 @@
 <Solution>
   <Folder Name="/actions/">
     <File Path=".github/workflows/nuget.yml" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="VERSION" />
   </Folder>
   <Folder Name="/samples/" />
   <Folder Name="/samples/Grpc/">

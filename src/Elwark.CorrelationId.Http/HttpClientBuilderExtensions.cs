@@ -17,7 +17,7 @@ public static class HttpClientBuilderExtensions
     /// <returns>A reference to this instance after the operation has completed.</returns>
     public static IHttpClientBuilder AddHttpCorrelationIdForwarding(this IHttpClientBuilder builder)
     {
-        ArgumentNullException.ThrowIfNull(builder, nameof(builder));
+        ArgumentNullException.ThrowIfNull(builder);
 
         builder.Services.TryAddTransient<CorrelationIdHandler>();
         builder.AddHttpMessageHandler<CorrelationIdHandler>();

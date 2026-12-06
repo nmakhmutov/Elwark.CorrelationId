@@ -26,7 +26,7 @@ public sealed class CorrelationContext
     /// <exception cref="ArgumentException">Thrown if the <paramref name="header" /> is null or empty.</exception>
     public CorrelationContext(string? correlationId, string header)
     {
-        ArgumentException.ThrowIfNullOrEmpty(header, nameof(header));
+        ArgumentException.ThrowIfNullOrEmpty(header);
 
         CorrelationId = correlationId ?? DefaultCorrelationId;
         Header = header;

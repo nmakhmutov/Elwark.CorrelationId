@@ -3,13 +3,10 @@ using Microsoft.AspNetCore.Http;
 
 namespace Elwark.CorrelationId.Http.Providers;
 
-internal sealed class TraceIdentifierCorrelationIdProvider : ICorrelationIdProvider
+internal sealed class TraceIdentifierCorrelationIdProvider(IHttpContextAccessor httpContextAccessor) 
+    : ICorrelationIdProvider
 {
-    private readonly IHttpContextAccessor _httpContextAccessor;
-
-    public TraceIdentifierCorrelationIdProvider(IHttpContextAccessor httpContextAccessor) =>
-        _httpContextAccessor = httpContextAccessor;
-
     public string GenerateCorrelationId() =>
-        _httpContextAccessor.HttpContext.TraceIdentifier;
+        httpContextAccessor.HttpContext?.TraceIdentifier
+        ?? throw new InvalidOperationException("No active HttpContext is available.");
 }

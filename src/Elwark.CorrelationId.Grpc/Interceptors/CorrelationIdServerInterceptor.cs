@@ -18,104 +18,134 @@ internal sealed class CorrelationIdServerInterceptor : Interceptor
         ILogger<CorrelationIdServerInterceptor> logger, IOptions<CorrelationIdOptions> options,
         ICorrelationContextFactory factory)
     {
-        _provider = provider ?? throw new ArgumentNullException(nameof(provider));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _options = options.Value ?? throw new ArgumentNullException(nameof(options));
-        _factory = factory ?? throw new ArgumentNullException(nameof(factory));
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(factory);
+
+        _provider = provider;
+        _logger = logger;
+        _options = options.Value;
+        _factory = factory;
     }
 
-    public override Task<TResponse> UnaryServerHandler<TRequest, TResponse>(
+    public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(
         TRequest request,
         ServerCallContext context,
-        UnaryServerMethod<TRequest, TResponse> continuation) =>
-        HandleAsync(context, () => base.UnaryServerHandler(request, context, continuation));
-
-    public override Task<TResponse> ClientStreamingServerHandler<TRequest, TResponse>(
-        IAsyncStreamReader<TRequest> requestStream,
-        ServerCallContext context,
-        ClientStreamingServerMethod<TRequest, TResponse> continuation) =>
-        HandleAsync(context, () => base.ClientStreamingServerHandler(requestStream, context, continuation));
-
-    public override Task ServerStreamingServerHandler<TRequest, TResponse>(
-        TRequest request,
-        IServerStreamWriter<TResponse> responseStream,
-        ServerCallContext context,
-        ServerStreamingServerMethod<TRequest, TResponse> continuation) =>
-        HandleAsync(context, () => base.ServerStreamingServerHandler(request, responseStream, context, continuation));
-
-    public override Task DuplexStreamingServerHandler<TRequest, TResponse>(
-        IAsyncStreamReader<TRequest> requestStream,
-        IServerStreamWriter<TResponse> responseStream,
-        ServerCallContext context,
-        DuplexStreamingServerMethod<TRequest, TResponse> continuation) =>
-        HandleAsync(context,
-            () => base.DuplexStreamingServerHandler(requestStream, responseStream, context, continuation));
-
-    private async Task<T> HandleAsync<T>(ServerCallContext context, Func<Task<T>> response)
+        UnaryServerMethod<TRequest, TResponse> continuation)
     {
-        var hasCorrelationId = TryGetIdFromMetadata(context.RequestHeaders, out var header);
-        if (_options.EnforceHeader && !hasCorrelationId)
-            ThrowHeaderNotFoundException();
+        var header = ResolveAndValidateHeader(context);
 
         using (_factory)
         {
-            var correlation = _factory.Create(GetOrCreateId(header), _options.RequestHeader);
-
-            if (_options.IncludeInResponse && !TryGetIdFromMetadata(context.ResponseTrailers, out _))
-                await context.WriteResponseHeadersAsync([
-                    new Metadata.Entry(_options.ResponseHeader, correlation.CorrelationId)
-                ]);
-
-            if (!_options.AddToLoggingScope)
-                return await response();
-
-            var state = new Dictionary<string, object> { [_options.LoggingScopeKey] = correlation.CorrelationId };
-            using (_logger.BeginScope(state))
-                return await response();
+            using var scope = await SetupCorrelationAsync(context, header).ConfigureAwait(false);
+            return await continuation(request, context).ConfigureAwait(false);
         }
     }
 
-    private async Task HandleAsync(ServerCallContext context, Func<Task> response)
+    public override async Task<TResponse> ClientStreamingServerHandler<TRequest, TResponse>(
+        IAsyncStreamReader<TRequest> requestStream,
+        ServerCallContext context,
+        ClientStreamingServerMethod<TRequest, TResponse> continuation)
     {
-        var hasCorrelationId = TryGetIdFromMetadata(context.RequestHeaders, out var header);
-        if (_options.EnforceHeader && !hasCorrelationId)
-            ThrowHeaderNotFoundException();
+        var header = ResolveAndValidateHeader(context);
 
         using (_factory)
         {
-            var correlation = _factory.Create(GetOrCreateId(header), _options.RequestHeader);
-
-            if (_options.IncludeInResponse && !TryGetIdFromMetadata(context.ResponseTrailers, out _))
-                await context.WriteResponseHeadersAsync([
-                    new Metadata.Entry(_options.ResponseHeader, correlation.CorrelationId)
-                ]);
-
-            if (!_options.AddToLoggingScope)
-            {
-                await response();
-                return;
-            }
-
-            var state = new Dictionary<string, object> { [_options.LoggingScopeKey] = correlation.CorrelationId };
-            using (_logger.BeginScope(state))
-                await response();
+            using var scope = await SetupCorrelationAsync(context, header).ConfigureAwait(false);
+            return await continuation(requestStream, context).ConfigureAwait(false);
         }
+    }
+
+    public override async Task ServerStreamingServerHandler<TRequest, TResponse>(
+        TRequest request,
+        IServerStreamWriter<TResponse> responseStream,
+        ServerCallContext context,
+        ServerStreamingServerMethod<TRequest, TResponse> continuation)
+    {
+        var header = ResolveAndValidateHeader(context);
+
+        using (_factory)
+        {
+            using var scope = await SetupCorrelationAsync(context, header).ConfigureAwait(false);
+            await continuation(request, responseStream, context).ConfigureAwait(false);
+        }
+    }
+
+    public override async Task DuplexStreamingServerHandler<TRequest, TResponse>(
+        IAsyncStreamReader<TRequest> requestStream,
+        IServerStreamWriter<TResponse> responseStream,
+        ServerCallContext context,
+        DuplexStreamingServerMethod<TRequest, TResponse> continuation)
+    {
+        var header = ResolveAndValidateHeader(context);
+
+        using (_factory)
+        {
+            using var scope = await SetupCorrelationAsync(context, header).ConfigureAwait(false);
+            await continuation(requestStream, responseStream, context).ConfigureAwait(false);
+        }
+    }
+
+    private string? ResolveAndValidateHeader(ServerCallContext context)
+    {
+        string? header = null;
+        var hasCorrelationId = (_options.EnforceHeader || !_options.IgnoreRequestHeader)
+                               && TryGetIdFromMetadata(context.RequestHeaders, out header);
+
+        if (_options.EnforceHeader && !hasCorrelationId)
+            ThrowHeaderNotFoundException();
+
+        return header;
+    }
+
+    private async ValueTask<IDisposable?> SetupCorrelationAsync(ServerCallContext context, string? header)
+    {
+        var correlation = _factory.Create(GetOrCreateId(header), _options.RequestHeader);
+
+        if (_options.IncludeInResponse && !HasMetadataValue(context.ResponseTrailers, _options.ResponseHeader))
+            await context.WriteResponseHeadersAsync([
+                new Metadata.Entry(_options.ResponseHeader, correlation.CorrelationId)
+            ]).ConfigureAwait(false);
+
+        return _options.AddToLoggingScope
+            ? _logger.BeginScope(new CorrelationIdLogScope(_options.LoggingScopeKey, correlation.CorrelationId))
+            : null;
     }
 
     private bool TryGetIdFromMetadata(Metadata? metadata, [MaybeNullWhen(false)] out string header)
     {
-        header = null;
+        if (TryFindMetadataValue(metadata, _options.RequestHeader, out header))
+        {
+            if (_logger.IsEnabled(LogLevel.Debug))
+                _logger.CorrelationIdFound(header);
 
-        var cid = metadata?.FirstOrDefault(x =>
-            string.Equals(x.Key, _options.RequestHeader, StringComparison.OrdinalIgnoreCase));
+            return true;
+        }
 
-        if (string.IsNullOrEmpty(cid?.Value))
-            return false;
+        return false;
+    }
 
-        _logger.CorrelationIdFound(cid.Value);
+    private static bool HasMetadataValue(Metadata? metadata, string key) =>
+        TryFindMetadataValue(metadata, key, out _);
 
-        header = cid.Value;
-        return true;
+    private static bool TryFindMetadataValue(Metadata? metadata, string key, [MaybeNullWhen(false)] out string value)
+    {
+        if (metadata is not null)
+        {
+            foreach (var entry in metadata)
+            {
+                if (!string.Equals(entry.Key, key, StringComparison.OrdinalIgnoreCase)
+                    || string.IsNullOrEmpty(entry.Value))
+                    continue;
+
+                value = entry.Value;
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
     }
 
     private string GetOrCreateId(string? header)
@@ -126,6 +156,7 @@ internal sealed class CorrelationIdServerInterceptor : Interceptor
         return string.IsNullOrEmpty(header) ? _provider.GenerateCorrelationId() : header;
     }
 
+    [DoesNotReturn]
     private void ThrowHeaderNotFoundException()
     {
         if (_logger.IsEnabled(LogLevel.Error))

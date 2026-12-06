@@ -2,6 +2,7 @@ using Elwark.CorrelationId;
 using Elwark.CorrelationId.Abstractions;
 using Elwark.CorrelationId.DependencyInjection;
 using Elwark.CorrelationId.Providers;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 // ReSharper disable CheckNamespace
 
@@ -24,11 +25,11 @@ public static class ServiceCollectionExtensions
     /// </returns>
     public static ICorrelationIdBuilder AddCorrelationId(this IServiceCollection services)
     {
-        ArgumentNullException.ThrowIfNull(services, nameof(services));
+        ArgumentNullException.ThrowIfNull(services);
 
-        services.AddSingleton<ICorrelationContextAccessor, CorrelationContextAccessor>();
-        services.AddSingleton<ICorrelationIdProvider, GuidCorrelationIdProvider>();
-        services.AddTransient<ICorrelationContextFactory, CorrelationContextFactory>();
+        services.TryAddSingleton<ICorrelationContextAccessor, CorrelationContextAccessor>();
+        services.TryAddSingleton<ICorrelationIdProvider, GuidCorrelationIdProvider>();
+        services.TryAddTransient<ICorrelationContextFactory, CorrelationContextFactory>();
 
         return new CorrelationIdBuilder(services);
     }
@@ -53,8 +54,8 @@ public static class ServiceCollectionExtensions
     public static ICorrelationIdBuilder AddCorrelationId(this IServiceCollection services,
         Action<CorrelationIdOptions> configure)
     {
-        ArgumentNullException.ThrowIfNull(services, nameof(services));
-        ArgumentNullException.ThrowIfNull(configure, nameof(configure));
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configure);
 
         services.AddOptions<CorrelationIdOptions>()
             .Configure(configure)
@@ -94,7 +95,7 @@ public static class ServiceCollectionExtensions
     public static ICorrelationIdBuilder WithCustomProvider<T>(this ICorrelationIdBuilder builder)
         where T : class, ICorrelationIdProvider
     {
-        ArgumentNullException.ThrowIfNull(builder, nameof(builder));
+        ArgumentNullException.ThrowIfNull(builder);
 
         builder.Services.AddSingleton<ICorrelationIdProvider, T>();
 
