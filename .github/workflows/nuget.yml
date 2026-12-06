@@ -41,6 +41,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
     concurrency:
       group: correlationid-release
       cancel-in-progress: false
@@ -106,10 +107,17 @@ jobs:
         if: steps.version.outputs.changed == 'true'
         run: dotnet pack -c Release -o ./out
 
+      - name: NuGet login
+        if: steps.version.outputs.changed == 'true'
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: makhmutov.nail
+
       - name: Push packages to NuGet
         if: steps.version.outputs.changed == 'true'
         env:
-          NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -120,7 +128,7 @@ jobs:
             exit 1
           fi
           for f in "${packages[@]}"; do
-            dotnet nuget push "$f" --api-key "$NUGET_TOKEN" -s https://api.nuget.org/v3/index.json --skip-duplicate
+            dotnet nuget push "$f" --api-key "$NUGET_API_KEY" -s https://api.nuget.org/v3/index.json --skip-duplicate
           done
 
       - name: Create git tag and GitHub release
